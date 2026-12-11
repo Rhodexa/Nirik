@@ -33,7 +33,6 @@ ones, and `try/before.png` / `try/after.png`.
 | `nirik/bridge/` | The only code touching Blender data: settings on the object, reading and writing layers, live updates. |
 | `nirik/ui/` | The sidebar panel. |
 | `devtools/` | `try_mane.py`, the mane experiment. |
-| `old work/` | Blends, converted library and screenshots from Nirik's second start. Not in git. |
 
 ## Not yet
 

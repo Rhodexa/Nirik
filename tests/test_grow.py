@@ -109,3 +109,22 @@ def test_tight_inner_curve_has_no_crossings():
             def side(p, q, x):
                 return (q[0] - p[0]) * (x[1] - p[1]) - (q[1] - p[1]) * (x[0] - p[0])
             assert not (side(a, b, c) * side(a, b, d) < -1e-12 and side(c, d, a) * side(c, d, b) < -1e-12)
+
+
+def test_inside_shrinks_a_square_with_sharp_corners():
+    """Negative widths shrink: the Inside style, where the drawn shape is the silhouette."""
+    p, l, r = straight([[0, 0], [10, 0], [10, 10], [0, 10]])
+    g = grow_island(p, l, r, [-1, -1, -1, -1])
+    assert abs(abs(_signed_area(g)) - 64) < 1e-6           # 8 × 8
+    assert np.allclose(g.min(axis=0), [1, 1]) and np.allclose(g.max(axis=0), [9, 9])
+
+
+def test_inside_shrinks_a_circle_evenly():
+    g = grow_island(*circle(10), [-2, -2, -2, -2])
+    assert np.allclose(np.linalg.norm(g, axis=1), 8, atol=0.05)
+
+
+def test_inside_a_shape_thinner_than_two_widths_vanishes():
+    # shrinking a 1-thick bar by 1 on each side would turn it inside out
+    p, l, r = straight([[0, 0], [10, 0], [10, 1], [0, 1]])
+    assert len(grow_island(p, l, r, [-1, -1, -1, -1])) == 0

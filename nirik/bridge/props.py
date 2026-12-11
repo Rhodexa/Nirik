@@ -26,6 +26,11 @@ class NIRIK_Generator(bpy.types.PropertyGroup):
                             update=_changed)
     width: FloatProperty(name='Width', default=0.003, min=0.0, soft_max=0.05, step=0.01, precision=4,
                          subtype='DISTANCE', update=_changed)
+    inside: BoolProperty(name='Inside', default=False,
+                         description="Shrink inward instead of growing outward: draw the silhouette "
+                                     "with the outline colour and this layer becomes the fill, on top. "
+                                     "Tips stay exactly as drawn",
+                         update=_changed)
     material: PointerProperty(name='Color', type=bpy.types.Material,
                               description='Material the generated shapes are drawn with', update=_changed)
 

@@ -4,13 +4,16 @@ The only code that reads or writes Grease Pencil data. A generator lives on
 the object (`Object.nirik_generators`, see props.py) and says: fill the
 *target* layer with the islands of the *source* layers, grown by each
 point's thickness × *weight* (weight 0: an exact copy, Bézier kept), or by
-one *own width* for every point, in the generator's *material*.
+one *own width* for every point, in the generator's *material*. With
+*inside* on it shrinks by the same amount instead: the source is then the
+silhouette and the target the fill drawn on top of it.
 
 The target layer's strokes are rewritten every time a source changes: it
 is generated, so it is never edited by hand.
 """
 import hashlib
 
+import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
@@ -73,7 +76,7 @@ def _material_index(ob, material):
 
 def _signature(gen, islands):
     h = hashlib.md5()
-    h.update(repr((gen.weight, gen.own_width, gen.width,
+    h.update(repr((gen.weight, gen.own_width, gen.width, gen.inside,
                    gen.material.name if gen.material else None)).encode())
     for isl in islands:
         for key in ('points', 'left', 'right', 'radius'):
@@ -122,6 +125,13 @@ def regenerate(ob, frame, force=False):
     if ob is None or ob.type != 'GREASEPENCIL':
         return 0
     layers = ob.data.layers
+    # Sources are read from Blender's evaluated copy (what the viewport draws),
+    # never from the data being edited: reading the edited strokes while a tool
+    # like Alt+S (radius) is dragging lost the tool's change and crashed Blender.
+    try:
+        evaluated = ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.layers
+    except Exception:
+        evaluated = layers
     rebuilt = 0
     for index, gen in enumerate(ob.nirik_generators):
         target = layers.get(gen.target)
@@ -130,21 +140,33 @@ def regenerate(ob, frame, force=False):
         to_target = _matrix(target).inverted()
         islands = []
         for src in gen.sources:
-            layer = layers.get(src.layer)
-            if layer is not None and layer != target:
+            layer = evaluated.get(src.layer)
+            if layer is not None and src.layer != gen.target:
                 islands += read_islands(layer, frame, to_target)
         key = (ob.name, index, frame)
         sig = _signature(gen, islands)
         if not force and _last_signature.get(key) == sig:
             continue
         copy = gen.weight == 0 and not gen.own_width
+        from . import trace_view
+        seen = [] if trace_view.showing() else None
         if copy:
             shapes = islands
         else:
             shapes = []
             for isl in islands:
                 widths = np.full(len(isl['radius']), gen.width) if gen.own_width else isl['radius'] * gen.weight
-                shapes.append({'points': grow_island(isl['points'], isl['left'], isl['right'], widths)})
+                if gen.inside:
+                    widths = -widths
+                t = {} if seen is not None else None
+                grown = grow_island(isl['points'], isl['left'], isl['right'], widths, trace=t)
+                if len(grown):      # a shape shrunk away to nothing draws nothing
+                    shapes.append({'points': grown})
+                if t is not None:
+                    seen.append(t)
+        if seen is not None:
+            trace_view.traces[(ob.name, gen.target)] = seen
+            trace_view._redraw()
         # generated layers are read-only: locked, they can't be selected or grabbed
         # in the viewport, and the lock icon marks them in the layer list
         target.lock = True

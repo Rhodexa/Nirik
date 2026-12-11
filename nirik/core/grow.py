@@ -57,12 +57,17 @@ def _signed_area(poly):
     return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
-def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None):
+def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None, trace=None):
     """Closed Bézier island → grown polygon (N×2 array).
 
     points, left, right: (n, 2) arrays: points and their left/right handles.
     widths: (n,) how far to grow at each point (0 keeps the edge where it is).
     tip_length: how far a sharp tip may reach past its point, in widths.
+    trace: a dict to fill with what happened, to be drawn (changes nothing):
+      dots: every pushed dot before tips; arcs: each tip's two continued
+      edges, whole; tips: where continued edges crossed; targets: where
+      edges that didn't cross were bent to; moves: (from, to) of each dot
+      the bend moved; final: the result.
     """
     tip_length = TIP_LENGTH if tip_length is None else tip_length
     P, L, R = (np.asarray(x, float)[:, :2] for x in (points, left, right))
@@ -86,6 +91,8 @@ def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None):
         pieces.append(pts + normal * w[:, None])
         ends.append((t0, t1))
 
+    if trace is not None:
+        trace.update(dots=np.vstack(pieces), arcs=[], tips=[], targets=[], moves=[])
     # corners: extra points after piece i's end (arriving) and before piece j's start (leaving)
     arrive = [np.zeros((0, 2))] * n
     leave = [np.zeros((0, 2))] * n
@@ -99,9 +106,12 @@ def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None):
         corners.append(j)
         convex = (t_in[0] * t_out[1] - t_in[1] * t_out[0]) * out_sign > 0
         if convex and W[j] > 1e-12:
-            arrive[i], leave[j], target = _tip(pieces[i], pieces[j], P[j], _unit(t_in - t_out), W[j], tip_length)
+            arrive[i], leave[j], target = _tip(pieces[i], pieces[j], P[j], _unit(t_in - t_out), W[j], tip_length,
+                                               trace=trace)
             if target is not None:
                 targets[j] = target
+            elif trace is not None:
+                trace['tips'].append(arrive[i][-1])
         # concave corners: the two grown edges overlap; the loop is cut below
 
     poly, starts = [], []
@@ -125,7 +135,18 @@ def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None):
         for run in (back, ahead):     # each run ends at the tip
             path = poly[run]
             poly[run] = _bend_to(path, targets[j], 0.5 * _arc(path)[-1])
-    return _remove_loops(_drop_repeats(poly), out_sign)
+            if trace is not None:
+                trace['moves'].append((path, poly[run]))
+        if trace is not None:
+            trace['targets'].append(targets[j])
+    result = _remove_loops(_drop_repeats(poly), out_sign)
+    if len(result) < 3 or _signed_area(result) * out_sign <= 0:
+        # shrunk by more than half its thickness: the edges passed each other and
+        # what is left is inside-out, so nothing of the shape remains
+        result = np.zeros((0, 2))
+    if trace is not None:
+        trace['final'] = result
+    return result
 
 
 def _keep_bending(p0, p1, p2, length, steps):
@@ -168,7 +189,7 @@ def _bend_to(path, target, span):
     return path + (target - path[-1]) * u[:, None]
 
 
-def _tip(piece_in, piece_out, point, ahead, width, tip_length, steps=64):
+def _tip(piece_in, piece_out, point, ahead, width, tip_length, steps=64, trace=None):
     """A sharp tip: both grown edges keep following their curves to a point.
 
     piece_in arrives at the tip, piece_out leaves it (both already grown);
@@ -185,6 +206,8 @@ def _tip(piece_in, piece_out, point, ahead, width, tip_length, steps=64):
     reach = tip_length * width
     side_a = _keep_bending(piece_in[-3], piece_in[-2], piece_in[-1], reach, steps)
     side_b = _keep_bending(piece_out[2], piece_out[1], piece_out[0], reach, steps)
+    if trace is not None:
+        trace['arcs'].append((side_a, side_b))
     for m in range(steps):        # first crossing along side a, nearest the point on side b
         t = _segments_cross(side_a[m], side_a[m + 1], side_b[:-1], side_b[1:], touching=True)
         hits = np.where(~np.isnan(t))[0]

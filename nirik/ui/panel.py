@@ -1,6 +1,6 @@
 """The Nirik tab in the 3D view's sidebar (N): generated layers of the active Grease Pencil object."""
 import bpy
-from bpy.props import FloatProperty, IntProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty
 
 from ..bridge import generate, live
 
@@ -50,6 +50,7 @@ class NIRIK_OT_grow_layer(bpy.types.Operator):
     bl_label = 'Grow active layer'
     bl_options = {'REGISTER', 'UNDO'}
     weight: FloatProperty(default=1.0)
+    inside: BoolProperty(default=False)
 
     @classmethod
     def poll(cls, context):
@@ -60,12 +61,16 @@ class NIRIK_OT_grow_layer(bpy.types.Operator):
         ob = _gp(context)
         src = ob.data.layers.active
         copy = self.weight == 0
-        layer = _new_layer_next_to(ob.data, src, src.name + (' copy' if copy else ' outline'), below=not copy)
+        # outline: grown, drawn under the source. inside: the source is the silhouette,
+        # the generated fill is shrunk and drawn on top (pick its colour in the panel)
+        name = src.name + (' copy' if copy else ' fill' if self.inside else ' outline')
+        layer = _new_layer_next_to(ob.data, src, name, below=not (copy or self.inside))
         gen = ob.nirik_generators.add()
         gen.target = layer.name
         gen.sources.add().layer = src.name
         gen.weight = self.weight
-        gen.material = _stroke_material(ob, src) if copy else _darkest_material(ob)
+        gen.inside = self.inside
+        gen.material = _stroke_material(ob, src) if copy or self.inside else _darkest_material(ob)
         generate.regenerate(ob, context.scene.frame_current, force=True)
         return {'FINISHED'}
 
@@ -152,6 +157,7 @@ class NIRIK_PT_generated(bpy.types.Panel):
         col = self.layout.column(align=True)
         row = col.row(align=True)
         row.operator('nirik.grow_layer', text='Outline', icon='MOD_SKIN').weight = 1.0
+        row.operator('nirik.grow_layer', text='Inside', icon='FULLSCREEN_EXIT').inside = True
         row.operator('nirik.grow_layer', text='Copy', icon='DUPLICATE').weight = 0.0
         col.operator('nirik.set_thickness', icon='MOD_THICKNESS')
         for i, gen in enumerate(ob.nirik_generators):
@@ -175,9 +181,11 @@ class NIRIK_PT_generated(bpy.types.Panel):
                 r.prop(gen, 'width')
             else:
                 r.prop(gen, 'weight', text='Weight (0 = copy)')
+            r.prop(gen, 'inside', text='', icon='FULLSCREEN_EXIT' if gen.inside else 'FULLSCREEN_ENTER')
             box.prop_search(gen, 'material', gp, 'materials', text='')
         if len(ob.nirik_generators):
             self.layout.operator('nirik.regenerate', icon='FILE_REFRESH')
+            self.layout.prop(context.window_manager, 'nirik_show_trace', icon='HIDE_OFF')
 
 
 CLASSES = (NIRIK_OT_grow_layer, NIRIK_OT_generator_edit, NIRIK_OT_set_thickness, NIRIK_OT_regenerate,
