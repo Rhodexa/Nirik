@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+
+id = "nirik"
+version = "0.0.1"
+name = "Nirik"
+tagline = "Generated layers: outlines and copies that follow what you draw"
+maintainer = "Rhodexa"
+type = "add-on"
+
+blender_version_min = "5.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]
