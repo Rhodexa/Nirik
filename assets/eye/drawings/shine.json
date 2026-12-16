@@ -1,0 +1,18 @@
+{
+  "id": "4wn96esk",
+  "titles": {"c267axme": "shine"},
+  "shapes": [
+    {
+      "id": "c267axme",
+      "color": "#FFFFFF",
+      "islands": [
+        [
+          {"at": [0.018, 0], "in": [0.018, -0.013255], "out": [0.018, 0.013255], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, 0.024], "in": [0.009941, 0.024], "out": [-0.009941, 0.024], "thickness": 0.004, "handles": "aligned"},
+          {"at": [-0.018, 0], "in": [-0.018, 0.013255], "out": [-0.018, -0.013255], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, -0.024], "in": [-0.009941, -0.024], "out": [0.009941, -0.024], "thickness": 0.004, "handles": "aligned"}
+        ]
+      ]
+    }
+  ]
+}

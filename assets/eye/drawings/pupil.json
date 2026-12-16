@@ -1,0 +1,18 @@
+{
+  "id": "mv8t334s",
+  "titles": {"uj25nbyb": "pupil"},
+  "shapes": [
+    {
+      "id": "uj25nbyb",
+      "color": "#12181C",
+      "islands": [
+        [
+          {"at": [0.034, 0], "in": [0.034, -0.030377], "out": [0.034, 0.030377], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, 0.055], "in": [0.018778, 0.055], "out": [-0.018778, 0.055], "thickness": 0.004, "handles": "aligned"},
+          {"at": [-0.034, 0], "in": [-0.034, 0.030377], "out": [-0.034, -0.030377], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, -0.055], "in": [-0.018778, -0.055], "out": [0.018778, -0.055], "thickness": 0.004, "handles": "aligned"}
+        ]
+      ]
+    }
+  ]
+}

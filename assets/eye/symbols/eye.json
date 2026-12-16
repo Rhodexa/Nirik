@@ -1,0 +1,49 @@
+{
+  "id": "3k7v93dy",
+  "titles": {"f8h952ez": "sclera", "j9pghwst": "iris", "scawu9b4": "shine", "zrswxfe7": "eyelid"},
+  "length": 3,
+  "order": [
+    {
+      "frame": 0,
+      "front": [
+        {"show": "scawu9b4", "masks": [{"keep inside": ["f8h952ez.front"]}, {"cut away": ["zrswxfe7"]}]},
+        {"show": "j9pghwst", "masks": [{"keep inside": ["f8h952ez.front"]}, {"cut away": ["zrswxfe7"]}]},
+        {"show": "zrswxfe7", "masks": [{"keep inside": ["f8h952ez.back"]}]},
+        "f8h952ez.front"
+      ],
+      "back": ["f8h952ez.back"]
+    }
+  ],
+  "keys": [
+    {
+      "frame": 0,
+      "duration": 1,
+      "pieces": [
+        {"id": "f8h952ez", "symbol": "s682634v"},
+        {"id": "j9pghwst", "symbol": "q88gzgz6", "matrix": [1, 0, 0, 1, 0.01, 0]},
+        {"id": "scawu9b4", "drawing": "4wn96esk", "matrix": [1, 0, 0, 1, -0.03, 0.035]},
+        {"id": "zrswxfe7", "drawing": "ue3s6gst", "matrix": [1, 0, 0, 1, 0, 0.05]}
+      ]
+    },
+    {
+      "frame": 1,
+      "duration": 1,
+      "pieces": [
+        {"id": "f8h952ez", "symbol": "s682634v"},
+        {"id": "j9pghwst", "symbol": "q88gzgz6", "matrix": [1, 0, 0, 1, 0.06, 0]},
+        {"id": "scawu9b4", "drawing": "4wn96esk", "matrix": [1, 0, 0, 1, -0.03, 0.035]},
+        {"id": "zrswxfe7", "drawing": "ue3s6gst", "matrix": [1, 0, 0, 1, 0, 0.02]}
+      ]
+    },
+    {
+      "frame": 2,
+      "duration": 1,
+      "pieces": [
+        {"id": "f8h952ez", "symbol": "s682634v"},
+        {"id": "j9pghwst", "symbol": "q88gzgz6", "matrix": [1, 0, 0, 1, 0.06, 0]},
+        {"id": "scawu9b4", "drawing": "4wn96esk", "matrix": [1, 0, 0, 1, -0.03, 0.035]},
+        {"id": "zrswxfe7", "drawing": "ue3s6gst", "matrix": [1, 0, 0, 1, 0, -0.05]}
+      ]
+    }
+  ]
+}

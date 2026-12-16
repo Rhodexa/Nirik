@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nirik.core import grow  # noqa: E402
 from nirik.core.grow import grow_island, _signed_area  # noqa: E402
 
 
@@ -59,7 +60,8 @@ def test_tip_where_edges_meet_soon_is_their_meeting_point():
     assert np.min(np.linalg.norm(g - [11, 11], axis=1)) < 1e-6
 
 
-def test_thin_tip_draws_together_to_a_point_at_tip_length():
+def test_thin_tip_draws_together_to_a_point_at_tip_length(monkeypatch):
+    monkeypatch.setattr(grow, "THIN", 0)     # look at every dot of the curve
     # a long thin spike: straight edges would only meet 20 widths out
     p, l, r = straight([[0, -5], [100, 0], [0, 5]])
     g = grow_island(p, l, r, [1, 1, 1], tip_length=4)
@@ -72,7 +74,8 @@ def test_thin_tip_draws_together_to_a_point_at_tip_length():
     assert max(abs(x) for x in side) < abs(turns[8]) / 100    # no step: only the point itself turns
 
 
-def test_hooked_tip_bends_one_way_into_its_point():
+def test_hooked_tip_bends_one_way_into_its_point(monkeypatch):
+    monkeypatch.setattr(grow, "THIN", 0)     # look at every dot of the curve
     # both sides of the tip curve the same way (a hook): the grown edges run
     # side by side and never meet, so each is bent just enough to arrive
     p = np.array([[0, -5], [100, 0], [0, 5]], float)
@@ -128,3 +131,13 @@ def test_inside_a_shape_thinner_than_two_widths_vanishes():
     # shrinking a 1-thick bar by 1 on each side would turn it inside out
     p, l, r = straight([[0, 0], [10, 0], [10, 1], [0, 1]])
     assert len(grow_island(p, l, r, [-1, -1, -1, -1])) == 0
+
+
+def test_outline_has_few_dots_and_keeps_its_shape():
+    # dots that don't change the shape are dropped: 4 for a square, and a
+    # circle stays round to a hundredth of the width
+    p, l, r = straight([[0, 0], [10, 0], [10, 10], [0, 10]])
+    assert len(grow_island(p, l, r, [1, 1, 1, 1])) == 4
+    g = grow_island(*circle(10), [1, 1, 1, 1])
+    middles = (g + np.roll(g, 1, axis=0)) / 2
+    assert len(g) < 150 and np.abs(np.linalg.norm(middles, axis=1) - 11).max() < 0.02

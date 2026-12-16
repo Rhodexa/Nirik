@@ -1,0 +1,7 @@
+{
+  "id": "q88gzgz6",
+  "titles": {"kajcdfzk": "disc", "9bnzmcvt": "pupil"},
+  "length": 1,
+  "order": [{"frame": 0, "front": [{"show": "9bnzmcvt", "masks": [{"keep inside": ["kajcdfzk"]}]}, "kajcdfzk"]}],
+  "keys": [{"frame": 0, "duration": 1, "pieces": [{"id": "kajcdfzk", "drawing": "7djb6dsc"}, {"id": "9bnzmcvt", "drawing": "mv8t334s"}]}]
+}

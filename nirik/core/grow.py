@@ -24,6 +24,7 @@ How it works, in words:
 import numpy as np
 
 SAMPLES = 48          # samples per Bézier segment
+THIN = 0.01           # drop dots that move the outline by less than this much of its width
 CORNER_DEGREES = 8.0  # a bend sharper than this at a point is a corner
 TIP_LENGTH = 4.0      # longest a tip's spike may reach past its point, in widths
 
@@ -144,6 +145,7 @@ def grow_island(points, left, right, widths, samples=SAMPLES, tip_length=None, t
         # shrunk by more than half its thickness: the edges passed each other and
         # what is left is inside-out, so nothing of the shape remains
         result = np.zeros((0, 2))
+    result = _thin(result, THIN * np.abs(W).max())
     if trace is not None:
         trace['final'] = result
     return result
@@ -274,6 +276,39 @@ def _first_crossing(poly, block=256):
             k = k[np.lexsort((jj[k], ii[k]))][0]       # lowest i, then lowest j: same order as before
             return ii[k] + start, jj[k], a[k] + t[k] * d1[k]
     return None
+
+
+def _thin(poly, tolerance):
+    """Keep only the dots a closed polygon needs to stay within `tolerance` of its shape.
+
+    Corners always stay. Between them, straight stretches keep few dots and
+    bends keep more: a stretch is split at its farthest dot until none is
+    too far off.
+    """
+    n = len(poly)
+    if n < 4 or tolerance <= 0:
+        return poly
+    steps = _unit(np.roll(poly, -1, axis=0) - poly)
+    straight = np.sum(steps * np.roll(steps, 1, axis=0), axis=1)     # 1: no turn at this dot
+    start = int(np.argmin(straight))
+    poly, straight = np.roll(poly, -start, axis=0), np.roll(straight, -start)
+    ring = np.vstack([poly, poly[:1]])
+    keep = np.append(straight < np.cos(np.radians(CORNER_DEGREES)), True)
+    keep[[0, int(np.argmax(np.linalg.norm(poly - poly[0], axis=1)))]] = True
+    kept = np.flatnonzero(keep).tolist()
+    stretches = list(zip(kept, kept[1:]))
+    while stretches:
+        a, b = stretches.pop()
+        if b - a < 2:
+            continue
+        line, dots = ring[b] - ring[a], ring[a + 1:b] - ring[a]
+        along = np.clip(dots @ line / max(line @ line, 1e-30), 0, 1)
+        off = np.linalg.norm(dots - along[:, None] * line, axis=1)
+        k = int(np.argmax(off))
+        if off[k] > tolerance:
+            keep[a + 1 + k] = True
+            stretches += [(a, a + 1 + k), (a + 1 + k, b)]
+    return ring[:-1][keep[:-1]]
 
 
 def _remove_loops(poly, out_sign, max_rounds=200):

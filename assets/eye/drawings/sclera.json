@@ -1,0 +1,18 @@
+{
+  "id": "fn8cqbpd",
+  "titles": {"pag7m394": "white"},
+  "shapes": [
+    {
+      "id": "pag7m394",
+      "color": "#F4F1EA",
+      "islands": [
+        [
+          {"at": [0.1, 0], "in": [0.1, -0.071799], "out": [0.1, 0.071799], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, 0.13], "in": [0.05523, 0.13], "out": [-0.05523, 0.13], "thickness": 0.004, "handles": "aligned"},
+          {"at": [-0.1, 0], "in": [-0.1, 0.071799], "out": [-0.1, -0.071799], "thickness": 0.004, "handles": "aligned"},
+          {"at": [0, -0.13], "in": [-0.05523, -0.13], "out": [0.05523, -0.13], "thickness": 0.004, "handles": "aligned"}
+        ]
+      ]
+    }
+  ]
+}

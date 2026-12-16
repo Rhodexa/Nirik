@@ -1,0 +1,8 @@
+{
+  "id": "s682634v",
+  "titles": {"3b7p6cmn": "drawing", "tv8ry77x": "line"},
+  "length": 1,
+  "recipes": [{"id": "tv8ry77x", "color": "#1A1A1A", "grow": {"weight": 1, "style": "outline"}, "from": ["3b7p6cmn"]}],
+  "order": [{"frame": 0, "front": ["3b7p6cmn"], "back": ["tv8ry77x"]}],
+  "keys": [{"frame": 0, "duration": 1, "pieces": [{"id": "3b7p6cmn", "drawing": "fn8cqbpd"}]}]
+}
