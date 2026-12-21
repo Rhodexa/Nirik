@@ -31,7 +31,7 @@ DECIMALS = 6      # of a Blender unit: a thousandth of a millimetre
 IDENTITY = (1, 0, 0, 1, 0, 0)
 SIDES = ('front', 'back')
 MASK_MODES = ('keep inside', 'cut away')
-HANDLES = ('free', 'aligned', 'vector')     # how a point's two handles behave when dragged
+HANDLES = ('free', 'aligned', 'vector', 'auto')     # how a point's two handles behave (auto: smooth, set by its neighbours)
 
 ID_LETTERS, ID_LENGTH = '23456789abcdefghjkmnpqrstuvwxyz', 8     # no 0/o or 1/l/i: easy to read aloud
 
@@ -40,7 +40,7 @@ KNOWN = {       # every field this code understands, by where it appears
     'piece': {'id', 'symbol', 'drawing', 'matrix', 'pivot', 'start', 'loop', 'color', 'tween'},
     'recipe': {'id', 'color', 'from', 'grow', 'copy'}, 'grow': {'weight', 'width', 'style'},
     'order key': {'frame', *SIDES}, 'entry': {'show', 'masks', 'hidden'}, 'mask step': set(MASK_MODES),
-    'drawing': {'id', 'titles', 'shapes'}, 'shape': {'id', 'color', 'islands'},
+    'drawing': {'id', 'titles', 'shapes'}, 'shape': {'id', 'color', 'islands', 'lines'},
     'point': {'at', 'in', 'out', 'thickness', 'handles'},
 }
 
@@ -51,17 +51,24 @@ def new_id():
 
 
 class Island:
-    """A closed Bézier region: n points, their two handles, thickness, and handle types."""
+    """A Bézier curve: n points, their two handles, thickness, and handle types.
 
-    def __init__(self, at, into, out, thickness, handles):
+    Closed, it is a region to fill. Open, it is a line, as wide as its points are thick.
+    """
+
+    def __init__(self, at, into, out, thickness, handles, closed=True):
         self.at, self.into, self.out = (np.asarray(x, float).reshape(-1, 2) for x in (at, into, out))
         self.thickness = np.asarray(thickness, float)
         self.handles = list(handles)
+        self.closed = closed
 
     @classmethod
-    def from_json(cls, points):
+    def from_json(cls, points, closed=True):
         return cls([p['at'] for p in points], [p['in'] for p in points], [p['out'] for p in points],
-                   [p.get('thickness', 0) for p in points], [p.get('handles', 'free') for p in points])
+                   [p.get('thickness', 0) for p in points], [p.get('handles', 'free') for p in points], closed)
+
+    def copy(self):
+        return Island(self.at.copy(), self.into.copy(), self.out.copy(), self.thickness.copy(), list(self.handles), self.closed)
 
     def to_json(self):
         points = []
@@ -76,7 +83,7 @@ class Island:
     def moved(self, matrix):
         """The island placed by a matrix. Its lines scale along with it."""
         return Island(move(self.at, matrix), move(self.into, matrix), move(self.out, matrix),
-                      self.thickness * scale_of(matrix), self.handles)
+                      self.thickness * scale_of(matrix), self.handles, self.closed)
 
     def taken_back(self, matrix, shown, stored, tolerance):
         """This edited island in its drawing's own space (it was shown through `matrix`).
@@ -106,6 +113,7 @@ class Drawn:
         self.line = None          # a width: drawn as a line along open islands (Flash only)
         self.edges = False        # built from Flash edges: islands turn both ways, so holes stay holes
         self.local = []           # drawn islands, in their drawing's own space (shared: never change them)
+        self.lines = ()           # drawn open curves, the same way (one shared empty one, so caches know it)
         self._islands = None if drawing else []
         self.polygons = []        # grown outlines, as plain points, in place
         self.masks = []           # [(mode, [Drawn])]: the innermost symbol's come first
@@ -366,14 +374,16 @@ class Symbol:
         drawn.color, drawn.alpha = flash.colored(shape['color'], shape.get('alpha', 1), color)
         drawn.line, drawn.edges = shape.get('line'), shape.get('edges', False)
         drawn.local = self._read_islands(shape['islands'])
+        if shape.get('lines'):
+            drawn.lines = self._read_islands(shape['lines'], closed=False)
         return drawn
 
-    def _read_islands(self, points):
-        """A shape's islands as numbers, read again only when the shape was edited."""
+    def _read_islands(self, points, closed=True):
+        """A shape's islands (or lines) as numbers, read again only when the shape was edited."""
         key = id(points)
         found = self._islands.get(key) or self._islands_before.get(key)
         if found is None or found[0] is not points:
-            found = (points, [Island.from_json(i) for i in points])     # the points are kept, so their id stays theirs
+            found = (points, [Island.from_json(i, closed) for i in points])     # the points are kept, so their id stays theirs
         self._islands[key] = found
         return found[1]
 
@@ -526,10 +536,167 @@ class Symbol:
                         look('mask step', step, where)
             for shape in data.get('shapes', []):
                 look('shape', shape, at(shape))
-                for island in shape['islands']:
+                for island in shape['islands'] + shape.get('lines', []):
                     for point in island:
                         look('point', point, at(shape))
         return sorted(set(found))
+
+    # ---- making new things
+
+    def new_symbol(self, inside, frame, title='symbol'):
+        """A new symbol with one empty drawing, placed in front of everything in the symbol
+        at `inside`, for that symbol's key at this frame. Returns the piece id."""
+        kind, pieces, _, parent = self._enter(inside, frame)
+        if kind != 'pieces' or self.read_only or self._file_of(parent) is None:
+            raise ValueError('a new symbol can only go inside a symbol that can be saved')
+        drawing, symbol, inner, piece = (new_id() for _ in range(4))
+        name = self._add_file('symbols', title, {
+            'id': symbol, 'titles': {inner: 'drawing'}, 'length': 1,
+            'keys': [{'frame': 0, 'duration': 1, 'pieces': [{'id': inner, 'drawing': drawing}]}]})
+        title = name.split('/', 1)[1]
+        self._add_file('drawings', title, {'id': drawing, 'titles': {}, 'shapes': []})
+        data = self.symbols[parent]
+        data.setdefault('titles', {})[piece] = title
+        self._titles[piece] = title
+        local = self._local_frame(inside, frame)
+        key = _key_at(data['keys'], local)
+        key['pieces'].insert(0, {'id': piece, 'symbol': symbol, 'matrix': list(IDENTITY)})
+        for order in self._order_keys(data, key):
+            order.setdefault('front', []).insert(0, piece)
+        return piece
+
+    def _outline_color(self):
+        """The colour most outlines here already have."""
+        colors = [r['color'] for data in self.paths.values() for r in data.get('recipes', []) if 'grow' in r]
+        return max(set(colors), key=colors.count) if colors else '#18181C'
+
+    def _add_file(self, kind, title, data):
+        """A new file, under a name no other file has."""
+        name, n = f'{kind}/{title}', 1
+        while name in self.paths or name in self._read or (self.folder / f'{name}.json').exists():
+            n += 1
+            name = f'{kind}/{title} {n}'
+        self.paths[name] = data
+        (self.symbols if kind == 'symbols' else self.drawings)[data['id']] = data
+        self._file_titles[data['id']] = self._titles[data['id']] = name.split('/', 1)[1]
+        self._titles.update(data.get('titles', {}))
+        return name
+
+    def _file_of(self, id):
+        return next((name for name, data in self.paths.items() if data['id'] == id), None)
+
+    def _local_frame(self, inside, frame):
+        """The frame the symbol at `inside` is showing."""
+        symbol, pieces, elapsed, local = self.root, *self._pieces(self.root, frame), frame
+        for step in inside:
+            piece = next(p for p in pieces if p['id'] == step)
+            symbol, local = piece['symbol'], self._inner_frame(piece, elapsed)
+            pieces, elapsed = self._pieces(symbol, local)
+        return local
+
+    def _order_keys(self, data, key):
+        """The order keys that are in use while a key of pieces shows."""
+        if 'order' not in data:
+            return []
+        end = key['frame'] + key.get('duration', 1)
+        return [o for o in data['order'] if key['frame'] < o['frame'] < end] + [_key_at(data['order'], key['frame'])]
+
+    def restack(self, inside, piece, frame, step):
+        """Move a piece one place towards the front (step -1) or the back (+1) of its symbol's order.
+
+        Past the last thing in front, it goes to the back side, and the other way round:
+        which side a piece is in decides where the symbol's own parent can put it.
+        Returns where it is now: 'front' or 'back', or None when it couldn't move.
+        """
+        parent = self._enter(inside, frame)[3]
+        data = self.symbols[parent]
+        if 'order' not in data:         # the pieces as listed are the order: write it down first
+            key = _key_at(data['keys'], self._local_frame(inside, frame))
+            recipes = [r['id'] for r in data.get('recipes', [])]
+            data['order'] = [{'frame': 0, 'front': [p['id'] for p in key['pieces']], 'back': recipes}]
+        key = _key_at(data['keys'], self._local_frame(inside, frame))
+        side = None
+        for order in self._order_keys(data, key):
+            line = order.get('front', []) + ['|'] + order.get('back', [])
+            at = next((k for k, e in enumerate(line) if split(e if isinstance(e, str) else e['show'])[0] == piece), None)
+            if at is None or not 0 <= at + step < len(line):
+                continue
+            line.insert(at + step, line.pop(at))
+            middle = line.index('|')
+            order['front'], order['back'] = line[:middle], line[middle + 1:]
+            if not order['back']:
+                del order['back']
+            side = 'front' if at + step < middle else 'back'
+        return side
+
+    def add_outline(self, inside, piece, frame):
+        """Give the symbol a piece shows an outline drawn inside its edge: the drawn shapes take
+        the outline colour, and a copy shrunk by their thickness, in their own colour, goes in front.
+        Returns the new recipe id, or None when the piece doesn't show one drawing."""
+        data = next(p for p in self._enter(inside, frame)[1] if p['id'] == piece)
+        symbol = self.symbols.get(data.get('symbol'))
+        drawn = [p for key in symbol['keys'] for p in key['pieces']] if symbol else []
+        if not drawn or any('drawing' not in p for p in drawn) or len({p['id'] for p in drawn}) != 1:
+            return None
+        inner, drawing = drawn[0]['id'], drawn[0]['drawing']
+        shapes = self.drawings[drawing]['shapes']
+        if not shapes:
+            return None
+        fill, recipe = shapes[0]['color'], new_id()
+        for shape in shapes:
+            shape['color'] = self._outline_color()
+        symbol.setdefault('recipes', []).append({'id': recipe, 'color': fill, 'from': [inner], 'grow': {'weight': 1, 'style': 'inside'}})
+        symbol.setdefault('titles', {})[recipe] = 'fill'
+        self._titles[recipe] = 'fill'
+        order = symbol.setdefault('order', [{'frame': 0, 'front': [inner]}])
+        for key in order:
+            key.setdefault('front', []).insert(0, recipe)
+        return recipe
+
+    def rename(self, inside, piece, frame, title):
+        """What a piece is called in the symbol it is in."""
+        parent = self._enter(inside, frame)[3]
+        self.symbols[parent].setdefault('titles', {})[piece] = title
+        self._titles[piece] = title
+
+    def curves(self, drawing, shape):
+        """A drawn shape's curves: its closed islands, then its open lines."""
+        data = self.shape(drawing, shape)
+        return [Island.from_json(p) for p in data['islands']] + [Island.from_json(p, False) for p in data.get('lines', [])]
+
+    def set_curves(self, drawing, shape, curves):
+        """Take a shape's curves back: closed ones are islands, open ones lines. Returns whether anything changed."""
+        target = self.shape(drawing, shape)
+        islands = [c.to_json() for c in curves if c.closed]
+        lines = [c.to_json() for c in curves if not c.closed]
+        if islands == target['islands'] and lines == target.get('lines', []):
+            return False
+        target['islands'] = islands
+        if lines:
+            target['lines'] = lines
+        else:
+            target.pop('lines', None)
+        return True
+
+    def add_curve(self, drawing, shape, curve, color):
+        """Add a curve to a shape, or to a new shape of this colour (shape None). Returns the shape id."""
+        if shape is None or self.shape(drawing, shape) is None:
+            shape = new_id()
+            self.drawings[drawing]['shapes'].insert(0, {'id': shape, 'color': color, 'islands': []})
+        self.set_curves(drawing, shape, self.curves(drawing, shape) + [curve])
+        return shape
+
+    def add_island(self, drawing, shape, island, color):
+        """Add a closed island to a shape, or to a new shape of this colour (shape None). Returns the shape id."""
+        shapes = self.drawings[drawing]['shapes']
+        if shape is None:
+            shape = new_id()
+            shapes.insert(0, {'id': shape, 'color': color, 'islands': []})
+        self.shape(drawing, shape)['islands'].append(island.to_json())
+        return shape
+
+    def set_color(self, drawing, shape, color):
+        self.shape(drawing, shape)['color'] = color
 
     def set_islands(self, drawing, shape, islands):
         """Take an edited shape back. Returns whether anything changed."""
@@ -545,14 +712,18 @@ class Symbol:
         return dict(self.paths)
 
     def restore(self, files):
-        """Put back what `files` returned earlier (a copy of it)."""
+        """Put back what `files` returned earlier (a copy of it). Files made since then go away again."""
+        for name in set(self.paths) - set(files):
+            data = self.paths.pop(name)
+            (self.symbols if name.startswith('symbols/') else self.drawings).pop(data['id'], None)
         for name, data in files.items():
             self.paths[name] = data
             (self.symbols if name.startswith('symbols/') else self.drawings)[data['id']] = data
+        self._titles = self._find_titles()
 
     def unsaved(self):
-        """The files edited in here since they were read or saved."""
-        return [name for name, data in self.paths.items() if data != self._saved[name]]
+        """The files edited or made in here since they were read or saved."""
+        return [name for name, data in self.paths.items() if data != self._saved.get(name)]
 
     def changed_on_disk(self):
         """The files someone else changed, added or removed since they were read or saved."""

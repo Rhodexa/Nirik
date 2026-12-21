@@ -3,16 +3,21 @@
     python -m bench [FOLDER]
 """
 import copy
+import json
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
+from PySide6.QtCore import QRectF, QSettings, Qt
+from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QImage, QKeySequence, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLabel, QMainWindow, QMenu,
                                QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from nirik.core.symbol import SIDES, ChangedOnDisk, Symbol, split
+import numpy as np
+
+from nirik.core.symbol import SIDES, ChangedOnDisk, Island, Symbol, move, scale_of, split
+from nirik.core.symbol import undo as undo_matrix
 
 from .canvas import Canvas
 
@@ -31,6 +36,8 @@ class Bench(QMainWindow):
         self.canvas.selected.connect(self.show_selection)
         self.canvas.entered.connect(self.show_place)
         self.canvas.edited.connect(self.on_edit)
+        self.canvas.reference_moved.connect(self.keep_reference)
+        self.canvas.told.connect(lambda text: self.tell(text, []))
 
         self.place = QLabel()
         self.place.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)    # a long text must not hold the divider
@@ -40,10 +47,50 @@ class Bench(QMainWindow):
         bottom = QHBoxLayout()
         bottom.addWidget(self.frame_label)
         bottom.addWidget(self.frames)
+
+        # drawing: shown while a drawing's curves are open
+        self.shape_list = QComboBox()
+        self.shape_list.activated.connect(self.choose_shape)
+        self.color_button = QPushButton()
+        self.color_button.clicked.connect(self.choose_color)
+        self.drawing_bar = QWidget()
+        drawing = QHBoxLayout(self.drawing_bar)
+        drawing.setContentsMargins(0, 0, 0, 0)
+        drawing.addWidget(QLabel('new curves go into'))
+        drawing.addWidget(self.shape_list, 1)
+        drawing.addWidget(self.color_button)
+
+        # a picture to draw over
+        self.reference_button = QPushButton('Reference…')
+        self.reference_button.clicked.connect(self.choose_reference)
+        self.see_through = QSlider(Qt.Horizontal)
+        self.see_through.setRange(5, 100)
+        self.see_through.setValue(45)
+        self.see_through.setMaximumWidth(120)
+        self.see_through.setMinimumWidth(40)
+        self.see_through.setToolTip('How much the reference shows')
+        self.see_through.valueChanged.connect(self.change_reference)
+        self.in_front = QCheckBox('in front')
+        self.in_front.setChecked(True)
+        self.in_front.toggled.connect(self.change_reference)
+        self.moving = QCheckBox('move it')
+        self.moving.setToolTip('Drag to move the reference, the wheel sizes it')
+        self.moving.toggled.connect(self.change_reference)
+        self.forget = QPushButton('✕')
+        self.forget.setToolTip('Take the reference picture away')
+        self.forget.clicked.connect(self.remove_reference)
+        references = QHBoxLayout()
+        references.addWidget(self.reference_button)
+        for widget in (self.see_through, self.in_front, self.moving, self.forget):
+            references.addWidget(widget)
+        references.addStretch(1)
+
         left = QWidget()
         column = QVBoxLayout(left)
         column.addWidget(self.place)
         column.addWidget(self.canvas, 1)
+        column.addWidget(self.drawing_bar)
+        column.addLayout(references)
         column.addLayout(bottom)
 
         self.arrange = QButtonGroup(self)
@@ -57,6 +104,10 @@ class Bench(QMainWindow):
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setColumnCount(2)             # the title, and the id in grey
+        # the title takes the room; sizing it to the rows shown would squeeze the ones opened later
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.tree.itemClicked.connect(lambda item, _: self.pick(item, enter=False))
         self.tree.itemDoubleClicked.connect(lambda item, _: self.pick(item, enter=True))
         self.tree.setExpandsOnDoubleClick(False)
@@ -98,6 +149,15 @@ class Bench(QMainWindow):
                                    ('Undo', QKeySequence.Undo, self.undo), ('Read the files again', QKeySequence.Refresh, self.reload)):
             item = QAction(text, self, shortcut=keys, triggered=action)
             self.menuBar().addAction(item)
+        self.add_menu = self.menuBar().addMenu('Add')
+        self.add_menu.aboutToShow.connect(self.fill_add_menu)
+        shift_a = QAction('Add', self, shortcut=QKeySequence('Shift+A'), triggered=self.pop_add_menu)
+        self.addAction(shift_a)
+        layer = self.menuBar().addMenu('Layer')
+        for text, keys, action in (('Bring forward', 'PgUp', lambda: self.restack(-1)),
+                                   ('Send backward', 'PgDown', lambda: self.restack(1)),
+                                   ('Rename', 'F2', self.rename)):
+            layer.addAction(QAction(text, self, shortcut=QKeySequence(keys), triggered=action))
         self.resize(1320, 820)
 
     # ---- files
@@ -143,6 +203,7 @@ class Bench(QMainWindow):
         self.frames.setValue(0)
         self.frames.blockSignals(False)
         self.canvas.show_symbol(self.symbol)
+        self.load_reference()
         self.frame_label.setText('frame 0')
         self.fill_tree()
         self.show_place([])
@@ -194,8 +255,10 @@ class Bench(QMainWindow):
         files = self.history.pop()
         self.symbol.restore(files)
         self.before = self.snapshot()
+        self.canvas.points, self.canvas.new = set(), []
         self.canvas.compose()
         self.fill_tree()
+        self.show_drawing_bar()
         self.tell('undid the last change', [])
 
     # ---- editing
@@ -213,6 +276,216 @@ class Bench(QMainWindow):
             if now != self.before:
                 self.history.append(self.before)
                 self.before = now
+            self.show_drawing_bar()
+
+    # ---- making
+
+    def fill_add_menu(self):
+        """What can be added here: shapes into the drawing being edited, or new symbols around it."""
+        menu, c = self.add_menu, self.canvas
+        menu.clear()
+        if not self.symbol or self.symbol.read_only:
+            menu.addAction('Nothing: this puppet is read only').setEnabled(False)
+            return
+        if c.editing():
+            menu.addAction('Circle', lambda: self.add_shape('circle'))
+            menu.addAction('Square', lambda: self.add_shape('square'))
+        else:
+            menu.addAction('Symbol (to draw in)', self.new_symbol)
+            menu.addAction('Symbol with a circle', lambda: self.new_symbol('circle'))
+            menu.addAction('Symbol with a square', lambda: self.new_symbol('square'))
+            outline = menu.addAction('Outline, inside its edge', self.add_outline)
+            outline.setEnabled(bool(c.piece))
+        menu.addSeparator()
+        menu.addAction('Reference picture…', self.choose_reference)
+
+    def pop_add_menu(self):
+        self.spot = self.canvas.to_picture(self.canvas.mapFromGlobal(QCursor.pos()))
+        self.fill_add_menu()
+        self.add_menu.exec(QCursor.pos())
+        self.spot = None
+
+    def _spot(self):
+        """Where new things go: where Shift+A was pressed, or the middle of the window."""
+        c = self.canvas
+        return getattr(self, 'spot', None) if getattr(self, 'spot', None) is not None else c.to_picture(c.rect().center())
+
+    def new_symbol(self, shape=None):
+        c = self.canvas
+        spot = self._spot()
+        try:
+            piece = self.symbol.new_symbol(c.inside, c.frame)
+        except ValueError as error:
+            self.tell(str(error), [])
+            return
+        title = self.symbol.title(piece)
+        c.compose()
+        c.enter(c.inside + [piece])
+        if shape:
+            self.add_shape(shape, spot, quiet=True)
+            c.leave()
+            self.on_edit(f'made {title}, with a {shape}: Tab edits its points', True)
+        else:
+            self.on_edit(f'made {title}: Ctrl+click to put points down, F closes a line into a shape, Tab when done', True)
+        self.fill_tree()
+        c.setFocus()
+
+    def add_shape(self, kind, spot=None, quiet=False):
+        """A circle or a square, closed, where Shift+A was pressed, into the shape new curves go into."""
+        c = self.canvas
+        name, matrix = c.editing()
+        spot = self._spot() if spot is None else spot
+        seen = c.view.inverted()[0].mapRect(QRectF(c.rect()))
+        size = 0.08 * min(seen.width(), seen.height()) / scale_of(matrix)
+        middle = move([spot], undo_matrix(matrix))[0]
+        corners = np.array([(1, 0), (0, 1), (-1, 0), (0, -1)] if kind == 'circle' else [(1, 1), (-1, 1), (-1, -1), (1, -1)], float)
+        at = middle + corners * size
+        width = c._thickness() / scale_of(matrix)
+        if kind == 'circle':        # handles a little over half the radius long make a true circle
+            way = np.array([(0, 1), (-1, 0), (0, -1), (1, 0)], float) * size * 0.5523
+            curve = Island(at, at - way, at + way, [width] * 4, ['aligned'] * 4)
+        else:
+            curve = Island(at, at, at, [width] * 4, ['vector'] * 4)
+        c.target = self.symbol.add_curve(name, c.target, curve, c.pen_color)
+        if not quiet:
+            self.on_edit(f'added a {kind} to {self.symbol.title(name)}', True)
+
+    def add_outline(self):
+        c = self.canvas
+        if not c.piece or c.editing() or self.symbol.read_only or self.symbol.add_outline(c.inside, c.piece, c.frame) is None:
+            self.tell('only a symbol with one drawing can have an outline added this way', [])
+            return
+        self.on_edit(f'gave {self.symbol.title(c.piece)} an outline inside its edge (its drawing is now the line colour)', True)
+        self.fill_tree()
+
+    def rename(self):
+        c = self.canvas
+        if not c.piece or self.symbol.read_only:
+            self.tell('select something to rename it', [])
+            return
+        title, ok = QInputDialog.getText(self, 'Rename', 'Call it:', text=self.symbol.title(c.piece))
+        if ok and title.strip():
+            self.symbol.rename(c.inside, c.piece, c.frame, title.strip())
+            self.on_edit(f'renamed it {title.strip()}', True)
+            self.fill_tree()
+
+    def restack(self, step):
+        c = self.canvas
+        if not c.piece or self.symbol.read_only:
+            self.tell('select a piece to move it forward or back', [])
+            return
+        side = self.symbol.restack(c.inside, c.piece, c.frame, step)
+        if side is None:
+            self.tell(f'{self.symbol.title(c.piece)} can\'t go further', [])
+            return
+        where = self.symbol.title(([self.symbol.root] + c.inside)[-1])
+        self.on_edit(f'{"brought" if step < 0 else "sent"} {self.symbol.title(c.piece)} {"forward" if step < 0 else "back"}: '
+                     f'now in the {side} of {where}', True)
+        self.fill_tree()
+
+    def show_drawing_bar(self):
+        """The bar for drawing, while a drawing's curves are open: what new curves go into, and its colour."""
+        c = self.canvas
+        editing = bool(self.symbol and c.editing())
+        self.drawing_bar.setVisible(editing)
+        if not editing:
+            return
+        name = c.editing()[0]
+        shapes = self.symbol.drawings[name]['shapes']
+        if c.target and not self.symbol.shape(name, c.target):
+            c.target = None
+        if c.target is None and shapes:
+            c.target = shapes[0]['id']
+        self.shape_list.clear()
+        for shape in shapes:
+            self.shape_list.addItem(self.symbol.title(shape['id']) if shape['id'] in self.symbol._titles else f'shape {shape["color"]}', shape['id'])
+        self.shape_list.addItem('a new shape', None)
+        self.shape_list.setCurrentIndex(self.shape_list.findData(c.target))
+        color = self.symbol.shape(name, c.target)['color'] if c.target else c.pen_color
+        self.color_button.setText(color)
+        self.color_button.setStyleSheet(f'background: {color}; color: {"black" if QColor(color).lightness() > 128 else "white"}')
+
+    def choose_shape(self, index):
+        self.canvas.target = self.shape_list.itemData(index)
+        self.show_drawing_bar()
+        self.canvas.setFocus()
+
+    def choose_color(self):
+        c = self.canvas
+        name = c.editing()[0]
+        now = self.symbol.shape(name, c.target)['color'] if c.target else c.pen_color
+        color = QColorDialog.getColor(QColor(now), self, 'Colour')
+        if not color.isValid():
+            return
+        hex = color.name().upper()
+        if c.target:
+            self.symbol.set_color(name, c.target, hex)
+            self.on_edit(f'coloured {self.symbol.title(name)} {hex}', True)
+        else:
+            c.pen_color = hex
+            self.show_drawing_bar()
+        c.setFocus()
+
+    # ---- the reference picture
+
+    def choose_reference(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'A picture to draw over', str(self.symbol.folder.parent),
+                                              'Pictures (*.png *.jpg *.jpeg *.webp *.bmp)')
+        if not path:
+            return
+        image = QImage(path)
+        if image.isNull():
+            self.tell(f'could not read {path}', [])
+            return
+        c = self.canvas
+        seen = c.view.inverted()[0].mapRect(QRectF(c.rect()))       # as tall as most of the window
+        height = 0.8 * seen.height()
+        width = height * image.width() / image.height()
+        middle = seen.center()
+        c.reference = {'path': path, 'image': image, 'rect': QRectF(middle.x() - width / 2, middle.y() - height / 2, width, height),
+                       'opacity': self.see_through.value() / 100, 'front': self.in_front.isChecked(), 'moving': True}
+        self.moving.setChecked(True)
+        self.keep_reference()
+        c.update()
+
+    def change_reference(self, *_):
+        r = self.canvas.reference
+        if r:
+            r['opacity'], r['front'], r['moving'] = self.see_through.value() / 100, self.in_front.isChecked(), self.moving.isChecked()
+            self.keep_reference()
+            self.canvas.update()
+
+    def remove_reference(self):
+        self.canvas.reference = None
+        QSettings('Nirik', 'bench').remove(self._reference_key())
+        self.canvas.update()
+
+    def _reference_key(self):
+        return 'reference ' + str(self.symbol.folder.resolve()).replace('/', '|')
+
+    def keep_reference(self):
+        """Remembered for this folder, so it is still there next time."""
+        r = self.canvas.reference
+        if r and self.symbol:
+            rect = r['rect']
+            QSettings('Nirik', 'bench').setValue(self._reference_key(), json.dumps(
+                {'path': r['path'], 'rect': [rect.x(), rect.y(), rect.width(), rect.height()], 'opacity': r['opacity'], 'front': r['front']}))
+
+    def load_reference(self):
+        self.canvas.reference = None
+        kept = QSettings('Nirik', 'bench').value(self._reference_key())
+        if not kept:
+            return
+        kept = json.loads(kept)
+        image = QImage(kept['path'])
+        if image.isNull():
+            return
+        self.canvas.reference = {'path': kept['path'], 'image': image, 'rect': QRectF(*kept['rect']),
+                                 'opacity': kept['opacity'], 'front': kept['front'], 'moving': False}
+        for widget, value in ((self.see_through, round(kept['opacity'] * 100)), (self.in_front, kept['front']), (self.moving, False)):
+            widget.blockSignals(True)
+            widget.setValue(value) if widget is self.see_through else widget.setChecked(value)
+            widget.blockSignals(False)
 
     def swap(self, index):
         """Show the chosen symbol in the selected piece's place."""
@@ -268,7 +541,6 @@ class Bench(QMainWindow):
             add_rows(self.tree, rows)
             for item in rows_of(self.tree):
                 item.setExpanded(item.parent() is None if first else key(item) in opened)
-            self.tree.resizeColumnToContents(0)
         self.show_selection(self.canvas.inside + ([self.canvas.piece] if self.canvas.piece else []))
 
     # Each arrangement is a list of rows: (title, id, icon, piece ids or None, shapes drawn, rows inside)
@@ -383,8 +655,10 @@ class Bench(QMainWindow):
         kind = self.symbol.enter(inside, self.canvas.frame)[0]
         self.place.setText(' › '.join(map(self.symbol.title, [self.symbol.root, *inside])) + (
             '   —   click a piece to find it in the tree, double-click to enter it, Esc to leave' if self.symbol.read_only
-            else '   —   editing its source curves (Esc leaves, V changes handles, green knob is thickness)' if kind == 'drawing'
-            else '   —   drag a piece to move it, double-click to enter it'))
+            else '   —   editing points: Ctrl+click adds, F closes a line, Ctrl+R subdivides, X deletes, V handles, '
+                 'A all, green knob is thickness, Tab done' if kind == 'drawing'
+            else '   —   drag to move, Tab edits the selected one, Shift+A adds, PgUp/PgDn forward or back, F2 renames'))
+        self.show_drawing_bar()
         self.show_selection(inside + ([self.canvas.piece] if self.canvas.piece else []))
 
 

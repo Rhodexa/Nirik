@@ -25,6 +25,8 @@ def bench(folder, monkeypatch):  # noqa: F811
     class Forgetful:        # don't touch the real window's remembered folder
         def __init__(self, *_): pass
         def setValue(self, *_): pass
+        def value(self, *_): return None
+        def remove(self, *_): pass
     monkeypatch.setattr(bench_app, 'QSettings', Forgetful)
     window = bench_app.Bench()
     window.show()
@@ -232,3 +234,80 @@ def test_a_piece_selected_in_the_picture_is_revealed_in_the_tree(bench):
     QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, c.to_screen([40, 10]).toPoint())
     row = next(i for i in bench_app.rows_of(bench.tree) if i.isSelected())
     assert row.text(1) == 'right' and row.parent().isExpanded()
+
+
+def click(canvas, place, modifiers=Qt.ControlModifier):
+    QTest.mouseClick(canvas, Qt.LeftButton, modifiers, canvas.to_screen(place).toPoint())
+
+
+def test_a_new_symbol_is_drawn_point_by_point_and_closed_with_f(bench):
+    c, s = bench.canvas, bench.symbol
+    bench.new_symbol()
+    assert c.editing() and s.title(c.inside[-1]) == 'symbol'
+    assert not s.symbols[s.enter([], 0)[1][0]['symbol']].get('recipes')        # no outline unless asked for
+    for place in ([0, 0], [20, 0], [20, 20]):
+        click(c, place)
+    name = c.editing()[0]
+    line = s.drawings[name]['shapes'][0]['lines'][0]
+    assert [p['handles'] for p in line] == ['vector'] * 3       # straight: smoothing is a choice made later
+    assert any(d.lines for d, _ in c.items)
+    QTest.keyClick(c, Qt.Key_F)
+    shape = s.drawings[name]['shapes'][0]
+    assert len(shape['islands']) == 1 and 'lines' not in shape
+    for _ in range(4):                                           # closing, and each point, was its own step
+        bench.undo()
+    assert s.drawings[name]['shapes'] == []
+    bench.undo()
+    assert name not in s.drawings and not s.unsaved()
+
+
+def test_clicking_a_lines_first_point_closes_it(bench):
+    c, s = bench.canvas, bench.symbol
+    bench.new_symbol()
+    for place in ([0, 0], [20, 0], [20, 20], [0, 0]):
+        click(c, place)
+    shape = s.drawings[c.editing()[0]]['shapes'][0]
+    assert len(shape['islands']) == 1 and len(shape['islands'][0]) == 3
+
+
+def test_subdividing_keeps_the_shape(bench):
+    c, s = bench.canvas, bench.symbol
+    c.enter(['left'])
+    before = c.path(next(d for d, _ in c.items if d.path == 'left/sketch/fill'))
+    curve = c.sources()['fill', 0]
+    QTest.keyClick(c, Qt.Key_R, Qt.ControlModifier)
+    from bench.canvas import bezier
+    spot = c.to_screen(bezier((curve.at[1], curve.out[1], curve.into[2], curve.at[2]), 0.3))
+    QTest.mouseMove(c, spot.toPoint())
+    QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, spot.toPoint())
+    assert len(s.shape('part drawing', 'fill')['islands'][0]) == 5
+    after = c.path(next(d for d, _ in c.items if d.path == 'left/sketch/fill'))
+    assert abs(before.boundingRect().width() - after.boundingRect().width()) < 1e-6
+    assert before.toFillPolygon().boundingRect() == after.toFillPolygon().boundingRect()
+
+
+def test_tab_goes_into_the_selected_thing_and_back_out(bench):
+    c = bench.canvas
+    c.select_piece('left')
+    QTest.keyClick(c, Qt.Key_Tab)
+    assert c.editing() and c.inside == ['left']
+    QTest.keyClick(c, Qt.Key_Tab)
+    assert not c.editing() and c.inside == [] and c.piece == 'left'
+
+
+def test_auto_handles_are_smooth_and_line_ends_have_one_neighbour():
+    line = Island([[0, 0], [10, 0], [20, 10]], [[0, 0]] * 3, [[0, 0]] * 3, [1, 1, 1], ['auto'] * 3, closed=False)
+    aim_vectors(line)
+    way = line.out[1] - line.into[1]
+    assert np.isclose(way[0] * 10 - way[1] * 20, 0)          # along the line between its neighbours
+    assert np.allclose(line.into[0], [0, 0]) and np.allclose(line.out[2], [20, 10])
+
+
+def test_an_inside_outline_is_added_only_when_asked(bench):
+    c, s = bench.canvas, bench.symbol
+    bench.new_symbol('square')
+    piece = c.piece
+    bench.add_outline()
+    symbol = s.symbols[next(p for p in s.enter([], 0)[1] if p['id'] == piece)['symbol']]
+    assert symbol['recipes'][0]['grow']['style'] == 'inside'
+    assert symbol['order'][0]['front'][0] == symbol['recipes'][0]['id']        # the fill is drawn over the line colour

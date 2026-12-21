@@ -336,3 +336,30 @@ def _remove_loops(poly, out_sign, max_rounds=200):
         else:
             poly = loop_a if abs(area_a) >= abs(area_b) else loop_b
     return poly
+
+
+def stroke_line(points, left, right, widths, samples=SAMPLES // 2):
+    """An open Bézier curve drawn as a line: a closed polygon reaching `widths` to each side
+    of it (a point with width 0 makes a taper), with round ends."""
+    points, left, right = (np.asarray(x, float).reshape(-1, 2) for x in (points, left, right))
+    widths = np.asarray(widths, float)
+    if len(points) == 1:        # a single point: a dot
+        angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        return points[0] + widths[0] * np.stack([np.cos(angles), np.sin(angles)], axis=1)
+    middle, sides = [], []
+    for k in range(len(points) - 1):
+        a, b, c, d = points[k], right[k], left[k + 1], points[k + 1]
+        t = np.linspace(0, 1, samples, endpoint=k == len(points) - 2)
+        middle.append(_bezier(a, b, c, d, t))
+        tangent = _unit(_bezier_tangent(a, b, c, d, t))
+        zero = np.linalg.norm(_bezier_tangent(a, b, c, d, t), axis=1) < 1e-12
+        tangent[zero] = (_unit(d - a) if np.linalg.norm(d - a) > 1e-12 else np.array([1.0, 0.0]))
+        sides.append(np.stack([-tangent[:, 1], tangent[:, 0]], axis=1) * (widths[k] + (widths[k + 1] - widths[k]) * t)[:, None])
+    middle, sides = np.concatenate(middle), np.concatenate(sides)
+    arc = np.linspace(0, np.pi, 12)[1:-1]
+
+    def cap(at, side):         # half a circle around an end, from one side to the other
+        turn = np.stack([np.cos(arc), np.sin(arc)], axis=1)
+        x, y = side
+        return at + np.stack([x * turn[:, 0] + y * turn[:, 1], y * turn[:, 0] - x * turn[:, 1]], axis=1)   # turning clockwise
+    return np.concatenate([middle + sides, cap(middle[-1], sides[-1]), (middle - sides)[::-1], cap(middle[0], -sides[0])])
